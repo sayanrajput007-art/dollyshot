@@ -1,0 +1,65 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Dollyshot</title>
+<style>
+:root{color-scheme:light dark;--bg:#e8ebf2;--panel:#fff;--ink:#171b34;--hot:#3b35d9;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#10132a;--panel:#1a1e3d;--ink:#eef0fb;--hot:#ffc53d;--on:#171b34}}
+body{margin:0 auto;max-width:640px;padding:16px;display:grid;gap:12px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+h1{margin:0}textarea,select,input,button{font:inherit;color:inherit;background:var(--panel);border:1px solid #8888;border-radius:6px;padding:10px;min-width:0}
+button{background:var(--hot);color:var(--on);font-weight:600}button:disabled{opacity:.5}video{width:100%;border-radius:6px;background:#000}
+</style></head><body>
+<h1>Dollyshot</h1>
+<input type="password" id="key" placeholder="Paste your OpenRouter key" aria-label="OpenRouter key">
+<textarea id="prompt" rows="3" placeholder="Describe your idea, or what should happen in your photo"></textarea>
+<label>Photo (optional)<br><input type="file" id="photo" accept="image/*"></label>
+<select id="move" aria-label="Camera move"><option value="">Camera: model decides</option><option>slow push in</option><option>pull back</option><option>orbit around the subject</option><option>crane up</option><option>handheld follow</option></select>
+<select id="aspect" aria-label="Shape"><option>16:9</option><option>9:16</option></select>
+<select id="duration" aria-label="Length"><option value="4">4 seconds</option><option value="6">6 seconds</option><option value="8">8 seconds</option></select>
+<button id="go">Generate video</button>
+<p id="status" aria-live="polite"></p>
+<div id="takes"></div>
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('status').textContent = t;
+// centre-crop to the chosen shape and shrink before upload
+async function photo(aspect) {
+  const f = $('photo').files[0]; if (!f) return null;
+  const img = await createImageBitmap(f), [a, b] = aspect.split(':'), r = a / b;
+  const w = Math.min(img.width, img.height * r), h = w / r, k = Math.min(1, 1366 / Math.max(w, h));
+  const c = document.createElement('canvas'); c.width = w * k; c.height = h * k;
+  c.getContext('2d').drawImage(img, (img.width - w) / 2, (img.height - h) / 2, w, h, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', .9);
+}
+const API = 'https://openrouter.ai/api/v1/videos';
+try { $('key').value = localStorage.getItem('orKey') || ''; } catch {}
+async function call(url, body) {
+  const r = await fetch(url, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+    headers: { Authorization: 'Bearer ' + $('key').value.trim(), 'Content-Type': 'application/json' } });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error?.message || 'OpenRouter error ' + r.status);
+  return r;
+}
+$('go').onclick = async () => {
+  const text = $('prompt').value.trim(), move = $('move').value;
+  if (!text) return say('Describe what should happen first.');
+  $('go').disabled = true;
+  try {
+    say('Sending…');
+    const aspect = $('aspect').value;
+    if (!$('key').value.trim()) throw new Error('Paste your OpenRouter key first.');
+    try { localStorage.setItem('orKey', $('key').value.trim()); } catch {}
+    const input = { model: 'google/veo-3.1-lite', prompt: move ? `${text}. Camera: ${move}.` : text,
+      duration: Number($('duration').value), resolution: '720p', aspect_ratio: aspect };
+    const image = await photo(aspect);
+    if (image) input.frame_images = [{ type: 'image_url', image_url: { url: image }, frame_type: 'first_frame' }];
+    const { id } = await (await call(API, input)).json();
+    let d;
+    do { await new Promise(r => setTimeout(r, 10000)); d = await (await call(`${API}/${id}`)).json();
+      if (['failed', 'cancelled', 'expired'].includes(d.status)) throw new Error(d.error || d.status);
+      say(d.status === 'pending' ? 'Waiting in line…' : 'Rendering…'); } while (d.status !== 'completed');
+    const src = URL.createObjectURL(await (await call(`${API}/${id}/content?index=0`)).blob());
+    const v = document.createElement('video'); v.src = src; v.controls = v.loop = v.playsInline = true;
+    const a = document.createElement('a'); a.href = src; a.download = 'dollyshot.mp4'; a.textContent = 'Save video'; a.style.color = 'inherit';
+    $('takes').prepend(v, a); say('Done.');
+  } catch (e) { say('Could not generate: ' + e.message); }
+  $('go').disabled = false;
+};
+</script></body></html>
